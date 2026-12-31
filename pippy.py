@@ -1,4 +1,5 @@
 """Pippy: a small Tkinter GUI for managing pip packages in named environments."""
+import argparse
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 import subprocess
@@ -11,6 +12,8 @@ import platform
 import re
 import time
 from datetime import datetime
+
+__version__ = "1.0.0"
 
 # --- Configuration ---
 def get_config_dir():
@@ -1677,8 +1680,18 @@ def main():
     app.mainloop()
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["selftest"]:
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--version", action="version", version=f"Pippy {__version__}")
+    parser.add_argument("command", nargs="?", choices=["selftest"],
+                        help="run the built-in tests instead of opening the app")
+    args = parser.parse_args(argv)
+    if args.command == "selftest":
         import test_pippy
-        sys.exit(test_pippy.run())
+        return test_pippy.run()
     main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

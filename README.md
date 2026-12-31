@@ -37,6 +37,8 @@ Download or clone this repository, then:
 python pippy.py
 ```
 
+Use `python pippy.py --help` for the command list or `python pippy.py --version` to check the version.
+
 Pippy manages the Python you launch it with. To manage a virtual environment, use that environment's Python:
 
 ```bash

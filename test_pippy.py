@@ -3,6 +3,7 @@
 Uses a temporary config folder and a fake pip, so it never touches your package list or packages.
 """
 import gc
+import io
 import json
 import os
 import subprocess
@@ -15,6 +16,33 @@ from tkinter import ttk
 from unittest import mock
 
 import pippy
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_help_and_version_exit_before_starting_the_app(self):
+        for flag, expected in [("--help", "selftest"), ("--version", pippy.__version__)]:
+            with self.subTest(flag=flag), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                with self.assertRaises(SystemExit) as exit_info:
+                    pippy.cli([flag])
+                self.assertEqual(exit_info.exception.code, 0)
+                self.assertIn(expected, out.getvalue())
+
+    def test_unknown_arguments_are_usage_errors(self):
+        for arg in ["selftes", "--unknown", "--ver"]:
+            with self.subTest(arg=arg), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit) as exit_info:
+                    pippy.cli([arg])
+                self.assertEqual(exit_info.exception.code, 2)
+                self.assertIn(arg, err.getvalue())
+
+    def test_dispatch(self):
+        with mock.patch.object(pippy, "main") as gui, mock.patch("test_pippy.run", return_value=1) as tests:
+            self.assertEqual(pippy.cli([]), 0)
+            gui.assert_called_once_with()
+            tests.assert_not_called()
+            self.assertEqual(pippy.cli(["selftest"]), 1)
+            tests.assert_called_once_with()
+            gui.assert_called_once_with()
 
 
 class FakePip:
