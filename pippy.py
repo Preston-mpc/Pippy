@@ -1204,7 +1204,9 @@ class PippyApp(tk.Tk):
                 self.pip_queue.put(('add_packages_from_load', packages_to_add))
                 added_count = len(packages_to_add)
 
-        except (subprocess.CalledProcessError, FileNotFoundError, json.JSONDecodeError) as e:
+        except subprocess.CalledProcessError as e:
+            error_msg = f"Failed to get installed packages:\n{pip_error_line(e.stderr)}"
+        except (FileNotFoundError, json.JSONDecodeError) as e:
             error_msg = f"Failed to get installed packages:\n{e}"
         except Exception as e:
              error_msg = f"An unexpected error occurred while loading packages:\n{e}"
@@ -1345,7 +1347,12 @@ class PippyApp(tk.Tk):
                 else:
                     results[pkg_name] = ('Not Installed', None)
 
-        except (subprocess.CalledProcessError, FileNotFoundError, json.JSONDecodeError) as e:
+        except subprocess.CalledProcessError as e:
+            reason = pip_error_line(e.stderr)
+            print(f"Error checking statuses with 'pip list': {reason}")
+            error_msg = f"Error checking package statuses: {reason}"
+            results = {pkg_name: ('Error', None) for pkg_name in target_packages}
+        except (FileNotFoundError, json.JSONDecodeError) as e:
             print(f"Error checking statuses with 'pip list': {e}")
             error_msg = f"Error checking package statuses: {e}"
             results = {pkg_name: ('Error', None) for pkg_name in target_packages}
