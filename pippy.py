@@ -289,7 +289,7 @@ class PippyData:
         return sorted([
             name for name, data in self.packages.items()
             if group_name in data.get("groups", set())
-        ])
+        ], key=str.lower)
 
     def update_package_status(self, package_name, status, version=None):
         if package_name in self.packages:
@@ -640,7 +640,7 @@ class PippyApp(tk.Tk):
         selected_iid = self.pips_tree.focus()
 
         self.pips_tree.delete(*self.pips_tree.get_children())
-        for name in sorted(self.data.packages.keys()):
+        for name in sorted(self.data.packages.keys(), key=str.lower):
             data = self.data.packages[name]
             status = data.get('status', 'Unknown')
             version = data.get('version', 'N/A') if status == 'Installed' else ''
@@ -700,7 +700,7 @@ class PippyApp(tk.Tk):
 
         self.manage_pkg_listbox.delete(0, tk.END)
         restored_index = -1
-        sorted_packages = sorted(self.data.packages.keys())
+        sorted_packages = sorted(self.data.packages.keys(), key=str.lower)
 
         for i, pkg_name in enumerate(sorted_packages):
             self.manage_pkg_listbox.insert(tk.END, pkg_name)
@@ -925,7 +925,7 @@ class PippyApp(tk.Tk):
     def _upgradable_packages(self):
         """Packages 'Upgrade all' can start on now: a newer version is known and nothing is processing them."""
         if self.upgrading_all: return []
-        return [name for name in sorted(self.data.packages)
+        return [name for name in sorted(self.data.packages, key=str.lower)
                 if self._latest_version(name) and name not in self.active_tasks]
 
     def _upgrade_all(self):
@@ -1225,7 +1225,7 @@ class PippyApp(tk.Tk):
                     self._populate_page3_list()
                     self._populate_page1_tree()
                     try:
-                        idx = sorted(self.data.packages.keys()).index(package_name)
+                        idx = sorted(self.data.packages.keys(), key=str.lower).index(package_name)
                         self.manage_pkg_listbox.selection_clear(0, tk.END)
                         self.manage_pkg_listbox.selection_set(idx)
                         self.manage_pkg_listbox.see(idx)
