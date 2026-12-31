@@ -2,6 +2,7 @@
 
 Uses a temporary config folder and a fake pip, so it never touches your package list or packages.
 """
+import gc
 import json
 import os
 import subprocess
@@ -22,6 +23,7 @@ class FakePip:
         self.installed = dict(installed)
         self.outdated = list(outdated)
         self.fail = False
+        self.broken = set()  # names whose install fails
         self.commands = []
 
     def _call(self, command):
@@ -35,6 +37,8 @@ class FakePip:
             return 0, json.dumps([{"name": n, "version": v} for n, v in self.installed.items()]), ""
         names = [a for a in args[1:] if not a.startswith("-")]
         if args[0] == "install":
+            if self.broken.intersection(names):
+                return 1, "", "ERROR: No matching distribution\n\n[notice] A new release of pip is available\n"
             for name in names:
                 if "--upgrade" in args or name not in self.installed:
                     self.installed[name] = "2.0"
@@ -140,7 +144,14 @@ class AppTests(PippyTestCase):
         except tk.TclError as e:
             self.skipTest(f"no display: {e}")
         self.closed = False
-        self.addCleanup(lambda: self.closed or self.app.destroy())
+        self.addCleanup(self.close)
+
+    def close(self):
+        """Frees the window here: if a later test's worker thread collects it instead, Tcl aborts the whole run."""
+        if not self.closed:
+            self.app.destroy()
+        self.app = None
+        gc.collect()
 
     def settle(self, seconds=0.5):
         """Lets worker threads finish and the 100 ms queue poll pick up their results."""
@@ -203,6 +214,76 @@ class AppTests(PippyTestCase):
         self.assertEqual(self.app.pips_tree.set("rich", "Version"), "2.0")
         self.assertEqual(self.app.pips_tree.set("rich", "Latest"), "")
 
+    def start_outdated(self, *names):
+        """Starts with these packages at 1.0 plus an up-to-date 'six', and checks for updates (latest: 2.0)."""
+        versions = {**{name: "1.0" for name in names}, "six": "2.0"}
+        self.start({n: ([], "Installed", v) for n, v in versions.items()}, versions,
+                   outdated=[{"name": n, "version": "1.0", "latest_version": "2.0"} for n in names])
+        self.settle()
+        self.app._check_for_updates()
+        self.settle()
+
+    def upgrade_commands(self):
+        return [c for c in self.pip.commands if c[0] == "install"]
+
+    def test_upgrade_all_upgrades_every_outdated_package(self):
+        self.start_outdated("rich", "flask")
+        self.app.upgrade_all_button.invoke()
+        self.assertEqual(str(self.app.upgrade_all_button["state"]), "disabled")
+        self.settle()
+        question = pippy.messagebox.askyesno.call_args[0][1]
+        self.assertIn("2 packages", question)
+        self.assertIn("flask, rich", question)
+        self.assertEqual(self.upgrade_commands(), [["install", "--upgrade", "flask"], ["install", "--upgrade", "rich"]])
+        for name in ("rich", "flask"):
+            self.assertEqual(self.app.pips_tree.set(name, "Version"), "2.0")
+            self.assertEqual(self.app.pips_tree.set(name, "Latest"), "")
+        self.assertEqual(str(self.app.upgrade_all_button["state"]), "disabled")
+        self.assertEqual(self.boxes, [])
+
+    def test_upgrade_all_continues_after_a_failure(self):
+        self.start_outdated("rich", "flask")
+        self.pip.broken = {"flask"}
+        self.app.upgrade_all_button.invoke()
+        self.settle()
+        self.assertEqual(self.pip.installed, {"rich": "2.0", "flask": "1.0", "six": "2.0"})
+        self.assertEqual([box[:2] for box in self.boxes], [("showerror", "Upgrade Failed")])
+        self.assertIn("flask: ERROR: No matching distribution", self.boxes[0][2])
+        self.assertNotIn("rich", self.boxes[0][2])
+        self.assertEqual(self.app.pips_tree.item("flask", "values"), ("flask", "Installed", "1.0", "2.0"))
+        self.assertEqual(self.app.pips_tree.set("rich", "Latest"), "")
+        self.assertEqual(str(self.app.upgrade_all_button["state"]), "normal")
+
+    def test_upgrade_all_needs_outdated_packages_and_a_yes(self):
+        self.start_outdated()
+        self.assertEqual(str(self.app.upgrade_all_button["state"]), "disabled")
+        self.app.outdated = {"six": ("2.0", "3.0")}
+        self.app._populate_page1_tree()
+        self.assertEqual(str(self.app.upgrade_all_button["state"]), "normal")
+        pippy.messagebox.askyesno.return_value = False
+        self.app.upgrade_all_button.invoke()
+        self.settle()
+        self.assertEqual(self.upgrade_commands(), [])
+        self.assertEqual(self.app.active_tasks, set())
+
+    def test_upgrade_all_runs_once_at_a_time(self):
+        self.start_outdated("rich", "flask")
+        self.assertEqual(self.app.pips_tree.focus(), "")
+        self.app.upgrade_all_button.invoke()
+        self.assertEqual(self.app.pips_tree.selection(), ("flask",))
+        self.app.outdated["six"] = ("2.0", "3.0")  # an update check that finishes during the run
+        self.app._populate_page1_tree()
+        self.assertEqual(str(self.app.upgrade_all_button["state"]), "disabled")
+        self.settle()
+        self.assertEqual(str(self.app.upgrade_all_button["state"]), "normal")
+
+    def test_upgrade_all_messages_stay_short(self):
+        names = [f"package-{n:03}" for n in range(60)]
+        self.assertTrue(pippy.name_list(names).endswith("package-039 and 20 more"))
+        self.assertEqual(pippy.name_list(names[:40]), ", ".join(names[:40]))
+        self.assertEqual(pippy.pip_error_line(""), "pip gave no reason.")
+        self.assertEqual(len(pippy.pip_error_line("ERROR: " + "x" * 999)), 200)
+
     def test_failed_update_check_reports_and_can_be_retried(self):
         self.start({"rich": ([], "Installed", "1.0")}, {"rich": "1.0"})
         self.settle()
@@ -228,6 +309,99 @@ class AppTests(PippyTestCase):
         self.assertEqual(self.read_config()["packages"]["rich"]["groups"], [])
         self.assertEqual(set(self.app.group_checkboxes), {"Web"})
         self.assertEqual(self.pip.installed, {"rich": "1.0"})
+
+    def export(self, pin, existing=None):
+        """Exports 'Tools' and returns the lines that are not comments, or None if no file was written."""
+        path = os.path.join(pippy.CONFIG_DIR, "out.txt")
+        if existing is not None:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(existing)
+        self.pick_group()
+        self.app.pin_versions.set(pin)
+        self.pip.commands.clear()
+        with mock.patch.object(pippy.filedialog, "asksaveasfilename", return_value=path):
+            self.app.export_group_button.invoke()
+        if pin:
+            self.assertEqual(str(self.app.export_group_button["state"]), "disabled")
+            self.pick_group("Web")  # another environment must not allow a second export meanwhile
+            self.assertEqual(str(self.app.export_group_button["state"]), "disabled")
+        self.settle()
+        self.assertEqual(str(self.app.export_group_button["state"]), "normal")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            return [line for line in f.read().splitlines() if line and not line.startswith("#")]
+
+    def start_export(self):
+        """Three packages in 'Tools': one saved with an old version, one spelled differently by pip, one not installed."""
+        self.start({"rich": (["Tools", "Web"], "Installed", "0.9"), "Scikit_Learn": (["Tools"], "Installed", "1.5"),
+                    "flask": (["Tools"], "Not Installed", None)},
+                   {"rich": "1.0", "scikit-learn": "1.5"}, groups=("Tools", "Web"))
+        self.settle()
+        self.app.data.packages["rich"]["version"] = "0.9"  # the start-up check corrected it; make it stale again
+
+    def test_export_pins_installed_versions(self):
+        self.start_export()
+        self.assertTrue(self.app.pin_versions.get())
+        self.assertEqual(sorted(self.export(pin=True)), ["Scikit_Learn==1.5", "flask", "rich==1.0"])
+        self.assertEqual([box[:2] for box in self.boxes], [("showinfo", "Export Successful")])
+        self.assertIn("1 of 3 package(s) not pinned, because they are not installed: flask", self.boxes[0][2])
+
+    def test_export_says_nothing_about_pins_when_all_are_pinned(self):
+        self.start_export()
+        self.pip.installed["flask"] = "3.0"
+        self.assertEqual(sorted(self.export(pin=True)), ["Scikit_Learn==1.5", "flask==3.0", "rich==1.0"])
+        self.assertNotIn("not pinned", self.boxes[0][2])
+
+    def test_export_with_nothing_installed_reports_every_package(self):
+        self.start_export()
+        self.pip.installed.clear()
+        self.assertEqual(sorted(self.export(pin=True)), ["Scikit_Learn", "flask", "rich"])
+        self.assertIn("3 of 3 package(s) not pinned", self.boxes[0][2])
+
+    def test_plain_export_writes_names_only(self):
+        self.start_export()
+        self.assertEqual(sorted(self.export(pin=False)), ["Scikit_Learn", "flask", "rich"])
+        self.assertEqual(self.pip.commands, [])
+        self.assertNotIn("not pinned", self.boxes[0][2])
+
+    def test_failed_pinned_export_keeps_the_existing_file(self):
+        self.start_export()
+        self.pip.fail = True
+        self.assertEqual(self.export(pin=True, existing="keep me\n"), ["keep me"])
+        self.assertEqual([box[:2] for box in self.boxes], [("showerror", "Export Error")])
+        self.assertIn("simulated failure", self.boxes[0][2])
+
+    def test_pinned_export_never_falls_back_to_plain_names(self):
+        self.start_export()
+        self.patch(self.app, "_pip_list", mock.Mock(side_effect=OSError()))  # an error without a message
+        self.assertIsNone(self.export(pin=True))
+        self.assertEqual([box[:2] for box in self.boxes], [("showerror", "Export Error")])
+
+    def test_pinned_export_waits_for_upgrade_all(self):
+        self.start_export()
+        self.pick_group()
+        self.pip.commands.clear()
+        self.app.upgrading_all = True
+        path = os.path.join(pippy.CONFIG_DIR, "out.txt")
+        with mock.patch.object(pippy.filedialog, "asksaveasfilename", return_value=path):
+            self.app.export_group_button.invoke()
+        self.settle()
+        self.assertEqual(self.pip.commands, [])
+        self.pip.installed["rich"] = "2.0"
+        self.app.upgrading_all = False
+        self.settle()
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("rich==2.0\n", f.read())
+
+    def test_quit_asks_while_an_export_is_running(self):
+        self.start_export()
+        self.app.exporting = True
+        pippy.messagebox.askyesno.return_value = False
+        with mock.patch.object(self.app, "destroy") as destroy:
+            self.app._quit_app()
+        destroy.assert_not_called()
+        self.assertIn("An export is still running", pippy.messagebox.askyesno.call_args[0][1])
 
     def test_no_button_is_cut_off(self):
         self.start({"rich": (["Tools"], "Installed", "1.0")}, {"rich": "1.0"}, groups=pippy.DEFAULT_GROUPS)

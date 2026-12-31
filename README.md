@@ -18,8 +18,8 @@ No third-party dependencies: just the Python standard library.
 ## Features
 
 - **Pips on the Fly**: see the status and version of every package in your list; install, upgrade or uninstall the selected one.
-- **Check for Updates**: asks PyPI for newer versions and shows them in the Latest column.
-- **Install Environments**: install or uninstall every package in an environment, export it as a requirements file, or rename or delete it.
+- **Check for Updates**: asks PyPI for newer versions and shows them in the Latest column. **Upgrade all** then upgrades every one of them; if one fails, the rest still go through.
+- **Install Environments**: install or uninstall every package in an environment, export it as a requirements file (with exact versions, or names only), or rename or delete it.
 - **Temp Session**: installs an environment for now, and offers to uninstall it when you quit. Packages you already had are never touched.
 - **Manage Pip List**: add packages by name or load the ones already installed, create environments and assign packages to them.
 - **Themes**: switch between Classic and Retro Terminal under Settings > Theme.
@@ -61,7 +61,7 @@ If the file can't be read, Pippy tells you and keeps it with a `.bad` ending ins
 
 ## Good to know
 
-- Use plain package names. Version specifiers such as `pkg==1.2` are not supported, and exported files don't pin versions.
+- Use plain package names. Version specifiers such as `pkg==1.2` are not supported in your list. Exported files pin the installed versions unless you untick **Pin versions when exporting**; packages that aren't installed are written without a version.
 - Uninstalling a package leaves its dependencies in place, including after a temp session. pip doesn't warn you if something else needs the package.
 - Pippy won't uninstall pip itself.
 - Developed and tested on Windows. macOS and Linux should work but are untested.

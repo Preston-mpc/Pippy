@@ -9,6 +9,7 @@ import sys
 import os
 import platform
 import re
+import time
 from datetime import datetime
 
 # --- Configuration ---
@@ -102,6 +103,19 @@ def normalize_name(name):
 
 def is_protected(name):
     return normalize_name(name) in PROTECTED_PACKAGES
+
+
+def name_list(names, limit=40):
+    """Joins names for a message box, cut short so the box always fits on the screen."""
+    extra = len(names) - limit
+    return ", ".join(names[:limit]) + (f" and {extra} more" if extra > 0 else "")
+
+
+def pip_error_line(stderr):
+    """The line of pip's error output that says what went wrong (pip can print notices after it)."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    errors = [line for line in lines if line.startswith("ERROR:")]
+    return (errors or lines or ["pip gave no reason."])[-1][:200]
 
 
 # --- Data Management ---
@@ -269,6 +283,8 @@ class PippyApp(tk.Tk):
         self.pip_lock = threading.Lock()  # pip changes run one at a time
         self.outdated = {}  # normalized name -> (installed version, latest version)
         self.checking_updates = False
+        self.upgrading_all = False
+        self.exporting = False  # a pinned export is reading the installed versions
 
         if not self._check_pip_availability():
              messagebox.showerror("Fatal Error", "pip command not found or not executable via 'python -m pip'.\nPlease ensure Python and pip are correctly installed and in your system's PATH.")
@@ -467,7 +483,7 @@ class PippyApp(tk.Tk):
 
         action_frame = ttk.Frame(page)
         action_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0), before=tree_frame)
-        self._share_columns(action_frame, 3)
+        self._share_columns(action_frame, 4)
 
         self.install_button = ttk.Button(action_frame, text="Install", command=self._install_selected_page1, state=tk.DISABLED)
         self.install_button.grid(row=0, column=0, sticky=tk.EW, padx=3, pady=3)
@@ -477,6 +493,9 @@ class PippyApp(tk.Tk):
 
         self.upgrade_button = ttk.Button(action_frame, text="Upgrade", command=self._upgrade_selected_page1, state=tk.DISABLED)
         self.upgrade_button.grid(row=0, column=2, sticky=tk.EW, padx=3, pady=3)
+
+        self.upgrade_all_button = ttk.Button(action_frame, text="Upgrade all", command=self._upgrade_all, state=tk.DISABLED)
+        self.upgrade_all_button.grid(row=0, column=3, sticky=tk.EW, padx=3, pady=3)
 
         self.pips_tree.bind('<<TreeviewSelect>>', self._on_pips_tree_select)
 
@@ -528,6 +547,10 @@ class PippyApp(tk.Tk):
 
         self.export_group_button = ttk.Button(group_action_frame, text="Export…", command=self._export_selected_group, state=tk.DISABLED)
         self.export_group_button.grid(row=1, column=1, sticky=tk.EW, padx=3, pady=3)
+
+        self.pin_versions = tk.BooleanVar(value=True)
+        ttk.Checkbutton(group_action_frame, text="Pin versions when exporting", variable=self.pin_versions).grid(
+            row=2, column=0, columnspan=2, sticky=tk.W, padx=3, pady=3)
 
         return page
 
@@ -671,6 +694,8 @@ class PippyApp(tk.Tk):
         self._on_manage_package_select()
 
     def _on_pips_tree_select(self, event=None):
+        self.upgrade_all_button.config(state=tk.NORMAL if self._upgradable_packages() else tk.DISABLED)
+
         selected_item = self.pips_tree.focus()
         if not selected_item or not self.pips_tree.exists(selected_item):
             self.install_button.config(state=tk.DISABLED)
@@ -745,7 +770,7 @@ class PippyApp(tk.Tk):
             self.install_group_button.config(state=tk.NORMAL)
             self.install_temp_button.config(state=tk.NORMAL)
             self.uninstall_group_button.config(state=tk.NORMAL)
-            self.export_group_button.config(state=tk.NORMAL)
+            self.export_group_button.config(state=tk.DISABLED if self.exporting else tk.NORMAL)
         else:
             self.group_packages_listbox.insert(tk.END, "(No packages in this environment)")
             self.install_group_button.config(state=tk.DISABLED)
@@ -809,6 +834,65 @@ class PippyApp(tk.Tk):
         package_name = self._get_selected_package_page1()
         if package_name and package_name not in self.active_tasks:
             self._run_pip_action('upgrade', [package_name])
+
+    def _upgradable_packages(self):
+        """Packages 'Upgrade all' can start on now: a newer version is known and nothing is processing them."""
+        if self.upgrading_all: return []
+        return [name for name in sorted(self.data.packages)
+                if self._latest_version(name) and name not in self.active_tasks]
+
+    def _upgrade_all(self):
+        names = self._upgradable_packages()
+        if not names: return
+        count = f"{len(names)} package{'s' if len(names) != 1 else ''}"
+        if not messagebox.askyesno("Confirm Upgrade All", f"Upgrade {count} to the latest version?\n\n{name_list(names)}", parent=self.page1):
+            return
+
+        self.upgrading_all = True
+        self.pips_tree.focus_set()  # the button is about to be disabled
+        if not self.pips_tree.focus():  # the arrow keys only work once a row has the focus
+            self.pips_tree.focus(names[0])
+            self.pips_tree.selection_set(names[0])
+        self.active_tasks.update(names)
+        self._populate_page1_tree()
+        self.status_var.set(f"Upgrading {count}…")
+        threading.Thread(target=self._upgrade_all_thread, args=(names,), daemon=True).start()
+
+    def _upgrade_all_thread(self, names):
+        """Runs pip once per package, so one that fails does not stop the rest."""
+        failed = {}
+        for number, name in enumerate(names, 1):
+            with self.pip_lock:
+                self.pip_queue.put(('upgrade_all_progress', f"Upgrading {number} / {len(names)}: {name}…"))
+                try:
+                    result = subprocess.run([sys.executable, '-m', 'pip', 'install', '--upgrade', name],
+                                            capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                            startupinfo=self._get_startup_info())
+                    if result.returncode != 0:
+                        print(f"Error during upgrade of {name} (code {result.returncode}).\n{result.stderr}")
+                        failed[name] = pip_error_line(result.stderr)
+                except Exception as e:
+                    print(f"Unexpected error during upgrade of {name}: {e}")
+                    failed[name] = str(e)
+        self.pip_queue.put(('upgrade_all_done', names, failed))
+
+    def _finish_upgrade_all(self, names, failed):
+        self.upgrading_all = False
+        self.active_tasks.difference_update(names)
+        for name in names:
+            if name not in failed:
+                self.outdated.pop(normalize_name(name), None)
+        self._populate_page1_tree()
+        self._on_group_select()
+        self.update_package_statuses()  # all of them: an upgrade can change other packages too
+        if failed:
+            shown = list(failed)[:10]
+            message = f"{len(failed)} of {len(names)} package(s) could not be upgraded.\n\n"
+            message += "\n\n".join(f"{name}: {failed[name]}" for name in shown)
+            if len(failed) > len(shown):
+                message += f"\n\nAlso failed: {name_list(list(failed)[len(shown):])}"
+            message += "\n\nTo try again and see pip's full message, select the package and click Upgrade."
+            messagebox.showerror("Upgrade Failed", message, parent=self)
 
     def _get_selected_group_page2(self):
         selection = self.group_listbox.curselection()
@@ -955,14 +1039,55 @@ class PippyApp(tk.Tk):
         if not filepath:
             return
 
+        if not self.pin_versions.get():
+            self._write_export(group_name, packages_to_export, filepath)
+            return
+
+        self.exporting = True
+        self.group_listbox.focus_set()  # the button is about to be disabled
+        self.export_group_button.config(state=tk.DISABLED)
+        self.status_var.set("Reading installed versions…")
+        threading.Thread(target=self._read_versions_thread, args=(group_name, packages_to_export, filepath), daemon=True).start()
+
+    def _read_versions_thread(self, group_name, packages, filepath):
+        """Asks pip for the versions to pin: the saved ones can be out of date."""
+        versions, error_msg = None, None
+        try:
+            while self.upgrading_all:  # it frees the lock between packages, so the lock alone is not enough
+                time.sleep(0.1)
+            with self.pip_lock:  # a running install or upgrade would give half-changed versions
+                versions = {normalize_name(p['name']): p['version'] for p in self._pip_list()}
+        except subprocess.CalledProcessError as e:
+            error_msg = pip_error_line(e.stderr)
+        except Exception as e:
+            error_msg = str(e) or type(e).__name__  # never empty: that would mean success
+        self.pip_queue.put(('export_versions', group_name, packages, filepath, versions, error_msg))
+
+    def _finish_pinned_export(self, group_name, packages, filepath, versions, error_msg):
+        self.exporting = False
+        self._on_group_select()
+        if error_msg:
+            self.status_var.set(f"Error exporting environment '{group_name}'.")
+            messagebox.showerror("Export Error", f"Could not read the installed versions, so nothing was exported.\n\nTry again, or untick \"Pin versions when exporting\" to export the names only.\n\nDetails: {error_msg}", parent=self.page2)
+            return
+        self._write_export(group_name, packages, filepath, versions)
+
+    def _write_export(self, group_name, packages, filepath, versions=None):
+        """Writes the requirements file. With versions (normalized name -> version), installed packages are pinned."""
+        pinned = versions or {}
         try:
             with open(filepath, 'w', encoding='utf-8') as f:
                 f.write(f"# Pippy Exported Environment: {group_name}\n")
                 f.write(f"# Exported on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
                 f.write("# To install these packages, run: pip install -r <this_file_name>\n\n")
-                for pkg in packages_to_export:
-                    f.write(f"{pkg}\n")
-            messagebox.showinfo("Export Successful", f"Successfully exported {len(packages_to_export)} packages for environment '{group_name}' to:\n{filepath}", parent=self.page2)
+                for pkg in packages:
+                    version = pinned.get(normalize_name(pkg))
+                    f.write(f"{pkg}=={version}\n" if version else f"{pkg}\n")
+            message = f"Successfully exported {len(packages)} packages for environment '{group_name}' to:\n{filepath}"
+            not_pinned = [pkg for pkg in packages if normalize_name(pkg) not in pinned]
+            if versions is not None and not_pinned:
+                message += f"\n\n{len(not_pinned)} of {len(packages)} package(s) not pinned, because they are not installed: {name_list(not_pinned)}"
+            messagebox.showinfo("Export Successful", message, parent=self.page2)
             self.status_var.set(f"Environment '{group_name}' exported.")
         except Exception as e:
             messagebox.showerror("Export Error", f"Failed to export environment '{group_name}'.\n\nError: {e}", parent=self.page2)
@@ -1256,6 +1381,15 @@ class PippyApp(tk.Tk):
                         count = sum(1 for name in self.data.packages if self._latest_version(name))
                         self.status_var.set(f"{count} package(s) in your list can be upgraded." if count else "Every installed package in your list is up to date.")
 
+                elif msg_type == 'upgrade_all_progress':
+                    self.status_var.set(message[1])
+
+                elif msg_type == 'upgrade_all_done':
+                    self._finish_upgrade_all(*message[1:])
+
+                elif msg_type == 'export_versions':
+                    self._finish_pinned_export(*message[1:])
+
                 elif msg_type == 'temp_installed':
                     self.temp_session_packages.update(message[1])
 
@@ -1363,6 +1497,9 @@ class PippyApp(tk.Tk):
     def _quit_app(self):
         if self.active_tasks:
              if not messagebox.askyesno("Confirm Quit", f"{len(self.active_tasks)} package(s) are still being processed. Quit anyway?\n\nA temp session still installing will not be cleaned up.", parent=self):
+                  return
+        elif self.exporting:
+             if not messagebox.askyesno("Confirm Quit", "An export is still running. Quit anyway?\n\nThe file will not be written.", parent=self):
                   return
 
         if self.temp_session_packages:
