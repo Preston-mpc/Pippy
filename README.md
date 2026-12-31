@@ -62,7 +62,7 @@ If the file can't be read, Pippy tells you and keeps it with a `.bad` ending ins
 ## Good to know
 
 - Use plain package names. Version specifiers such as `pkg==1.2` are not supported in your list. Exported files pin the installed versions unless you untick **Pin versions when exporting**; packages that aren't installed are written without a version.
-- Uninstalling a package leaves its dependencies in place, including after a temp session. pip doesn't warn you if something else needs the package.
+- Uninstalling a package leaves its dependencies in place, including after a temp session. Before you confirm, Pippy names the installed packages that need what you are removing.
 - Pippy won't uninstall pip itself.
 - Developed and tested on Windows. macOS and Linux should work but are untested.
 

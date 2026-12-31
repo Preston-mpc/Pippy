@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -24,6 +25,8 @@ class FakePip:
         self.outdated = list(outdated)
         self.fail = False
         self.broken = set()  # names whose install fails
+        self.needs = {}  # package -> the packages it needs
+        self.show_error = None  # what a failing 'pip show' prints, or an exception it raises
         self.commands = []
 
     def _call(self, command):
@@ -36,6 +39,8 @@ class FakePip:
                 return 0, json.dumps(self.outdated), ""
             return 0, json.dumps([{"name": n, "version": v} for n, v in self.installed.items()]), ""
         names = [a for a in args[1:] if not a.startswith("-")]
+        if args[0] == "show":
+            return self._show(names)
         if args[0] == "install":
             if self.broken.intersection(names):
                 return 1, "", "ERROR: No matching distribution\n\n[notice] A new release of pip is available\n"
@@ -46,6 +51,23 @@ class FakePip:
             for name in names:
                 self.installed.pop(name, None)
         return 0, "", ""
+
+    def _show(self, names):
+        self.show_thread = threading.current_thread()
+        if isinstance(self.show_error, Exception):
+            raise self.show_error
+        if self.show_error:
+            return 1, "", self.show_error
+        installed = {pippy.normalize_name(n): n for n in self.installed}
+        found = [installed[pippy.normalize_name(n)] for n in names if pippy.normalize_name(n) in installed]
+        if not found:
+            return 1, "", f"WARNING: Package(s) not found: {', '.join(names)}\n"
+        blocks = []
+        for name in found:
+            users = [n for n in self.installed if name in self.needs.get(n, ())]
+            blocks.append(f"Name: {name}\nVersion: {self.installed[name]}\nLicense: Text\n---\nName: fake\nVersion: 1\n"
+                          f"Requires: {', '.join(self.needs.get(name, ()))}\nRequired-by: {', '.join(users)}\n")
+        return 0, "---\n".join(blocks), ""
 
     def run(self, command, check=False, **_):
         code, out, err = self._call(command)
@@ -166,8 +188,18 @@ class AppTests(PippyTestCase):
         self.app._on_group_select()
 
     def quit(self):
+        """Quits and waits until the window is gone: with temp packages, pip is asked about them first."""
         self.closed = True
         self.app._quit_app()
+        end = time.time() + 10
+        try:
+            while time.time() < end:
+                self.app.update()
+                self.app.winfo_exists()  # raises once the window is gone; update() does not
+                time.sleep(0.01)
+        except tk.TclError:
+            return
+        self.fail("the app never closed")
 
     def test_temp_session_keeps_packages_that_were_already_there(self):
         self.start({"rich": (["Tools"], "Not Installed", None), "flask": (["Tools"], "Not Installed", None)}, {"rich": "1.0"})
@@ -199,6 +231,160 @@ class AppTests(PippyTestCase):
         self.app._uninstall_selected_group()
         self.settle()
         self.assertEqual(self.pip.installed, {"pip": "26.0"})
+
+    def start_needed(self, needs=None, **versions):
+        """Everything is installed and in 'Tools', except names starting with 'other'. By default pandas needs numpy."""
+        versions = versions or {"numpy": "2.0", "pandas": "2.3"}
+        self.start({n: ([] if n.startswith("other") else ["Tools"], "Installed", v) for n, v in versions.items()}, versions)
+        self.pip.needs = needs or {"pandas": ["numpy"]}
+        self.settle()
+
+    def uninstall(self, name):
+        """Clicks Uninstall for one package and returns the confirm box's text."""
+        self.app.pips_tree.focus(name)
+        self.app._on_pips_tree_select()
+        self.app.uninstall_button.invoke()
+        self.assertEqual(str(self.app.uninstall_button["state"]), "disabled")
+        self.settle()
+        return pippy.messagebox.askyesno.call_args[0][1]
+
+    def uninstall_commands(self):
+        return [c for c in self.pip.commands if c[0] == "uninstall"]
+
+    def test_uninstall_names_the_packages_that_need_it(self):
+        self.start_needed()
+        pippy.messagebox.askyesno.return_value = False
+        self.assertEqual(self.uninstall("numpy"), "Are you sure you want to uninstall 'numpy'?\n\n"
+                                                  "pandas needs this package and may stop working without it.")
+        self.assertEqual(pippy.messagebox.askyesno.call_args[1]["icon"], "warning")
+        self.assertEqual(pippy.messagebox.askyesno.call_args[1]["default"], "no")
+        self.assertIsNot(self.pip.show_thread, threading.main_thread())
+        self.assertEqual(self.uninstall_commands(), [])
+        self.assertEqual(self.app.pips_tree.set("numpy", "Status"), "Installed")
+        self.assertEqual(str(self.app.uninstall_button["state"]), "normal")
+        self.assertEqual(self.uninstall("pandas"), "Are you sure you want to uninstall 'pandas'?")
+        pippy.messagebox.askyesno.return_value = True
+        self.uninstall("numpy")
+        self.assertEqual(self.pip.installed, {"pandas": "2.3"})
+
+    def test_uninstalling_both_together_gives_no_warning(self):
+        self.start_needed()
+        self.pick_group()
+        self.app.uninstall_group_button.invoke()
+        self.settle()
+        self.assertEqual(pippy.messagebox.askyesno.call_args[0][1], "Uninstall 2 installed packages from environment 'Tools'?")
+        self.assertEqual(self.pip.installed, {})
+
+    def test_environment_uninstall_names_only_packages_outside_it(self):
+        self.start_needed({"pandas": ["Num_Py"], "other-lib": ["Num_Py", "pandas"]},
+                          **{"Num_Py": "2.0", "pandas": "2.3", "other-lib": "1.0"})
+        self.pick_group()
+        self.app.uninstall_group_button.invoke()
+        self.assertEqual(str(self.app.uninstall_group_button["state"]), "disabled")
+        self.settle()
+        question = pippy.messagebox.askyesno.call_args[0][1]
+        self.assertIn("may stop working:\nNum_Py: needed by other-lib\npandas: needed by other-lib", question)
+        self.assertEqual(self.pip.installed, {"other-lib": "1.0"})
+
+    def test_failed_needed_by_check_still_lets_you_decide(self):
+        self.start_needed()
+        pippy.messagebox.askyesno.return_value = False
+        for error, reason in (("ERROR: broken pip\n", "ERROR: broken pip"), (OSError(), "OSError"),
+                              (subprocess.TimeoutExpired("pip", 1), "pip took too long to answer.")):
+            with self.subTest(reason=reason):
+                self.pip.show_error = error
+                question = self.uninstall("numpy")
+                self.assertIn("Could not check whether other packages need this. You can still uninstall.", question)
+                self.assertTrue(question.endswith(f"Details: {reason}"), question)
+        pippy.messagebox.askyesno.return_value = True
+        self.uninstall("numpy")
+        self.assertEqual(self.pip.installed, {"pandas": "2.3"})
+
+    def test_package_that_is_already_gone_is_not_a_failed_check(self):
+        self.start_needed()
+        self.pip.installed.pop("numpy")
+        self.assertEqual(self.uninstall("numpy"), "Are you sure you want to uninstall 'numpy'?")
+
+    def test_one_uninstall_check_at_a_time(self):
+        self.start_needed()
+        self.app.pips_tree.focus("numpy")
+        self.app._uninstall_selected_page1()
+        self.app.pips_tree.focus("pandas")
+        self.app._on_pips_tree_select()
+        self.assertEqual(str(self.app.uninstall_button["state"]), "disabled")
+        self.app._uninstall_selected_page1()
+        self.settle()
+        self.assertEqual(pippy.messagebox.askyesno.call_count, 1)
+        self.assertEqual(self.pip.installed, {"pandas": "2.3"})
+
+    def start_temp(self):
+        """A temp session has installed numpy; pandas was already there and needs it."""
+        self.start_needed()
+        self.app.temp_session_packages = {"numpy"}
+
+    def test_temp_cleanup_names_the_packages_that_need_it(self):
+        self.start_temp()
+        self.quit()
+        self.assertIn("numpy\n\npandas needs this package", pippy.messagebox.askyesno.call_args[0][1])
+        self.assertIsNot(self.pip.show_thread, threading.main_thread())
+        self.assertEqual(self.pip.installed, {"pandas": "2.3"})
+
+    def test_temp_cleanup_checks_again_when_the_packages_change(self):
+        self.start_temp()
+        self.app._quit_app()
+        self.app._quit_app()  # a second click on close
+        self.app.temp_session_packages.add("pandas")
+        self.quit()
+        self.assertEqual([c for c in self.pip.commands if c[0] == "show"], [["show", "numpy"], ["show", "numpy", "pandas"]])
+        self.assertNotIn("need", pippy.messagebox.askyesno.call_args[0][1])
+        self.assertEqual(self.pip.installed, {})
+
+    def test_quitting_drops_an_uninstall_that_was_not_confirmed(self):
+        self.start_temp()
+        pippy.messagebox.askyesno.return_value = False
+        self.app.pips_tree.focus("pandas")
+        self.app._uninstall_selected_page1()
+        self.app.quitting = True
+        self.settle()
+        pippy.messagebox.askyesno.assert_not_called()
+        self.assertEqual(self.uninstall_commands(), [])
+        self.app.quitting = False
+        self.app.active_tasks.add("numpy")
+        self.app._finish_quit()  # answered No: the app stays usable
+        self.app.active_tasks.clear()
+        self.assertFalse(self.app.quitting)
+        self.assertIn("Uninstall canceled", self.app.status_var.get())
+
+    def test_window_is_blocked_during_the_temp_check(self):
+        self.start_temp()
+        self.app.pips_tree.focus_force()
+        self.app._quit_app()
+        self.assertEqual(self.app.grab_current(), self.app.status_bar)
+        self.app.exporting = True  # so quitting asks, and No keeps the app open
+        pippy.messagebox.askyesno.return_value = False
+        self.settle()
+        self.assertIsNone(self.app.grab_current())
+        self.assertFalse(self.app.quitting)
+
+    def test_cleanup_that_cannot_start_still_closes(self):
+        self.start_temp()
+        run = self.pip.run
+
+        def broken(command, **options):
+            if "uninstall" in command:
+                raise OSError("no python")
+            return run(command, **options)
+
+        self.patch(pippy.subprocess, "run", broken)
+        self.quit()
+        self.assertEqual([box[:2] for box in self.boxes], [("showerror", "Cleanup Failed")])
+
+    def test_needed_by_note_stays_short(self):
+        names = [f"package-{n:03}" for n in range(60)]
+        note = pippy.needed_by_note(names, {name: names for name in names})
+        self.assertEqual(len(note.splitlines()), 14)
+        self.assertTrue(note.endswith("package-009 and 50 more\nand 50 more"))
+        self.assertIn("package-039 and 20 more need this package", pippy.needed_by_note(["a"], {"a": names}))
 
     def test_outdated_packages_are_shown_until_upgraded(self):
         self.start({"rich": ([], "Installed", "1.0"), "flask": ([], "Installed", "3.0")}, {"rich": "1.0", "flask": "3.0"},

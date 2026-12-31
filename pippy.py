@@ -82,6 +82,7 @@ THEMES = {
 }
 MIN_SIZE = (800, 550)
 DEFAULT_SETTINGS = {"theme": DEFAULT_THEME}
+NEEDED_BY_TIMEOUT = 120  # seconds; pip needs about 3 for 60 packages
 RENAMED_THEMES = {"pipboy": "terminal"}  # theme keys used by earlier versions
 
 # Never uninstalled from the app: it needs pip to do anything at all.
@@ -116,6 +117,37 @@ def pip_error_line(stderr):
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
     errors = [line for line in lines if line.startswith("ERROR:")]
     return (errors or lines or ["pip gave no reason."])[-1][:200]
+
+
+def parse_needed_by(output, names):
+    """Reads the 'pip show' output for these names into {normalized name: installed packages that need it}."""
+    asked = {normalize_name(name) for name in names}
+    needed_by, current = {}, None
+    lines = output.splitlines()
+    for line, following in zip(lines, lines[1:] + [""]):
+        if line.startswith("Name: ") and following.startswith("Version: "):
+            name = normalize_name(line[6:].strip())
+            if name in asked:  # anything else is a line of a license text
+                current = name
+        elif line.startswith("Required-by:") and current:
+            needed_by[current] = [name.strip() for name in line[12:].split(",") if name.strip()]
+    return needed_by
+
+
+def needed_by_note(names, needed_by, error_msg=None):
+    """The text a confirm box adds when other packages need some of these, or when that could not be checked."""
+    if error_msg:
+        return f"\n\nCould not check whether other packages need this. You can still uninstall.\n\nDetails: {error_msg}"
+    needed = [(name, needed_by[normalize_name(name)]) for name in names if needed_by.get(normalize_name(name))]
+    if not needed:
+        return ""
+    if len(names) == 1:
+        others = needed[0][1]
+        return f"\n\n{name_list(others)} need{'s' if len(others) == 1 else ''} this package and may stop working without it."
+    lines = [f"{name}: needed by {name_list(others, 10)}" for name, others in needed[:10]]
+    if len(needed) > 10:
+        lines.append(f"and {len(needed) - 10} more")
+    return "\n\nOther packages need some of these and may stop working:\n" + "\n".join(lines)
 
 
 # --- Data Management ---
@@ -285,6 +317,9 @@ class PippyApp(tk.Tk):
         self.checking_updates = False
         self.upgrading_all = False
         self.exporting = False  # a pinned export is reading the installed versions
+        self.checking_needs = False  # an uninstall is waiting for the needed-by check or its confirm box
+        self.quitting = False
+        self.uninstall_dropped = False  # an uninstall was not asked about, because the app was quitting
 
         if not self._check_pip_availability():
              messagebox.showerror("Fatal Error", "pip command not found or not executable via 'python -m pip'.\nPlease ensure Python and pip are correctly installed and in your system's PATH.")
@@ -446,8 +481,8 @@ class PippyApp(tk.Tk):
         self.notebook.add(self.page3, text=' Manage Pip List ')
 
         self.status_var = tk.StringVar(value="Ready")
-        status_bar = ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(5, 2))
-        status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.status_bar = ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(5, 2))
+        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
 
     @staticmethod
     def _share_columns(frame, count):
@@ -721,7 +756,7 @@ class PippyApp(tk.Tk):
 
         if status == "Installed":
             self.install_button.config(state=tk.DISABLED)
-            self.uninstall_button.config(state=tk.DISABLED if is_protected(package_name) else tk.NORMAL)
+            self.uninstall_button.config(state=tk.DISABLED if is_protected(package_name) or self.checking_needs else tk.NORMAL)
             self.upgrade_button.config(state=tk.NORMAL)
         elif status == "Not Installed":
             self.install_button.config(state=tk.NORMAL)
@@ -769,7 +804,7 @@ class PippyApp(tk.Tk):
                  self.group_packages_listbox.insert(tk.END, pkg)
             self.install_group_button.config(state=tk.NORMAL)
             self.install_temp_button.config(state=tk.NORMAL)
-            self.uninstall_group_button.config(state=tk.NORMAL)
+            self.uninstall_group_button.config(state=tk.DISABLED if self.checking_needs else tk.NORMAL)
             self.export_group_button.config(state=tk.DISABLED if self.exporting else tk.NORMAL)
         else:
             self.group_packages_listbox.insert(tk.END, "(No packages in this environment)")
@@ -827,8 +862,60 @@ class PippyApp(tk.Tk):
     def _uninstall_selected_page1(self):
         package_name = self._get_selected_package_page1()
         if package_name and package_name not in self.active_tasks:
-            if messagebox.askyesno("Confirm Uninstall", f"Are you sure you want to uninstall '{package_name}'?", parent=self.page1):
-                self._run_pip_action('uninstall', [package_name])
+            self.pips_tree.focus_set()  # the button is about to be disabled
+            self._confirm_uninstall([package_name], "Confirm Uninstall", f"Are you sure you want to uninstall '{package_name}'?", self.page1)
+
+    def _confirm_uninstall(self, names, title, question, parent, group_context=None):
+        """Checks in the background which other packages need these, then asks and uninstalls."""
+        if self.checking_needs: return
+        self.checking_needs = True
+        self.active_tasks.update(names)
+        self._populate_page1_tree()
+        self._on_group_select()
+        self.status_var.set("Checking whether other packages need this…")
+
+        def ask(needed_by, error_msg):
+            note = needed_by_note(names, needed_by, error_msg)
+            confirmed = not self.quitting and messagebox.askyesno(
+                title, question + note, icon=messagebox.WARNING if note else messagebox.QUESTION,
+                default=messagebox.NO if note else messagebox.YES, parent=parent)
+            self.checking_needs = False
+            self.active_tasks.difference_update(names)
+            self._populate_page1_tree()
+            self._on_group_select()
+            self._enable_idle_buttons()
+            if confirmed:
+                self._run_pip_action('uninstall', names, group_context=group_context)
+            elif self.quitting:
+                self.uninstall_dropped = True
+            else:
+                self.status_var.set("Ready")
+
+        threading.Thread(target=self._needed_by_thread, args=(names, ask, True), daemon=True).start()
+
+    def _needed_by_thread(self, names, callback, wait):
+        """Passes the UI thread {normalized name: other installed packages that need it} and an error message or None."""
+        needed_by, error_msg = {}, None
+        if wait:  # for a running pip change, which could give half-changed answers
+            self.pip_lock.acquire()
+        try:
+            result = subprocess.run([sys.executable, '-m', 'pip', 'show', *names],
+                                    capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                    timeout=NEEDED_BY_TIMEOUT, startupinfo=self._get_startup_info())
+            if result.returncode == 0:
+                removing = {normalize_name(name) for name in names}
+                needed_by = {name: [other for other in others if normalize_name(other) not in removing]
+                             for name, others in parse_needed_by(result.stdout, names).items()}
+            elif "not found:" not in result.stderr:  # none of them installed: nothing can need them
+                error_msg = pip_error_line(result.stderr)
+        except subprocess.TimeoutExpired:
+            error_msg = "pip took too long to answer."
+        except Exception as e:
+            error_msg = str(e) or type(e).__name__
+        finally:
+            if wait:
+                self.pip_lock.release()
+        self.pip_queue.put(('needed_by', callback, needed_by, error_msg))
 
     def _upgrade_selected_page1(self):
         package_name = self._get_selected_package_page1()
@@ -1014,8 +1101,8 @@ class PippyApp(tk.Tk):
         if skipped_count > 0:
             confirm_msg += f"\n({skipped_count} package(s) skipped as they are already being processed)."
 
-        if messagebox.askyesno("Confirm Uninstall Environment", confirm_msg, parent=self.page2):
-            self._run_pip_action('uninstall', packages_to_uninstall, group_context=group_name)
+        self.group_listbox.focus_set()  # the button is about to be disabled
+        self._confirm_uninstall(packages_to_uninstall, "Confirm Uninstall Environment", confirm_msg, self.page2, group_context=group_name)
 
     def _export_selected_group(self):
         group_name = self._get_selected_group_page2()
@@ -1390,6 +1477,11 @@ class PippyApp(tk.Tk):
                 elif msg_type == 'export_versions':
                     self._finish_pinned_export(*message[1:])
 
+                elif msg_type == 'needed_by':
+                    callback, needed_by, error_msg = message[1:]
+                    # Not called from here: its box would hold up this queue, and quitting ends it.
+                    self.after(0, callback, needed_by, error_msg)
+
                 elif msg_type == 'temp_installed':
                     self.temp_session_packages.update(message[1])
 
@@ -1495,27 +1587,75 @@ class PippyApp(tk.Tk):
             self.load_installed_button.config(state=tk.NORMAL)
 
     def _quit_app(self):
+        if self.quitting: return
+        self.quitting = True
+        self.uninstall_dropped = False
+        if self.temp_session_packages:
+            self._check_temp_packages()
+        else:
+            self._finish_quit()
+
+    def _check_temp_packages(self):
+        names = sorted(self.temp_session_packages)
+        self.status_var.set("Checking whether other packages need the temporary packages…")
+        focused = self.focus_get()
+        self.status_bar.focus_set()
+        try:
+            self.status_bar.grab_set()  # no other box may open: the quit boxes would end up on top of it
+        except tk.TclError:
+            pass  # not possible while the window is minimized
+
+        def finish(needed_by, error_msg):
+            self.status_bar.grab_release()
+            if focused:
+                focused.focus_set()
+            if self.temp_session_packages and names != sorted(self.temp_session_packages):
+                self._check_temp_packages()  # an install or uninstall finished meanwhile
+            else:
+                self._finish_quit(needed_by_note(names, needed_by, error_msg))
+
+        # Does not wait for a running pip change: that could keep the window open for minutes.
+        threading.Thread(target=self._needed_by_thread, args=(names, finish, False), daemon=True).start()
+
+    def _finish_quit(self, note=""):
         if self.active_tasks:
              if not messagebox.askyesno("Confirm Quit", f"{len(self.active_tasks)} package(s) are still being processed. Quit anyway?\n\nA temp session still installing will not be cleaned up.", parent=self):
+                  self._cancel_quit()
                   return
         elif self.exporting:
              if not messagebox.askyesno("Confirm Quit", "An export is still running. Quit anyway?\n\nThe file will not be written.", parent=self):
+                  self._cancel_quit()
                   return
 
         if self.temp_session_packages:
              names = sorted(self.temp_session_packages)
-             if messagebox.askyesno("Temp Session Cleanup", f"Uninstall {len(names)} temporary package(s) before closing?\n\n{', '.join(names)}", parent=self):
+             if messagebox.askyesno("Temp Session Cleanup", f"Uninstall {len(names)} temporary package(s) before closing?\n\n{', '.join(names)}{note}",
+                                    icon=messagebox.WARNING if note else messagebox.QUESTION,
+                                    default=messagebox.NO if note else messagebox.YES, parent=self):
                   self.status_var.set("Uninstalling temporary packages…")
                   self.update_idletasks()
-                  result = subprocess.run([sys.executable, '-m', 'pip', 'uninstall', '-y'] + names,
-                                          capture_output=True, text=True, encoding='utf-8', errors='replace',
-                                          startupinfo=self._get_startup_info())
-                  if result.returncode != 0:
-                       messagebox.showerror("Cleanup Failed", f"Some temporary packages may still be installed.\n\n{result.stderr}", parent=self)
+                  try:
+                       result = subprocess.run([sys.executable, '-m', 'pip', 'uninstall', '-y'] + names,
+                                               capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                               startupinfo=self._get_startup_info())
+                       error_msg = result.stderr if result.returncode != 0 else None
+                  except OSError as e:
+                       error_msg = str(e) or type(e).__name__
+                  if error_msg is not None:
+                       messagebox.showerror("Cleanup Failed", f"Some temporary packages may still be installed.\n\n{error_msg}", parent=self)
 
         print("Saving configuration and exiting...")
         self.data.save_config()
         self.destroy()
+
+    def _cancel_quit(self):
+        self.quitting = False
+        if self.uninstall_dropped:
+            self.status_var.set("Uninstall canceled. Click Uninstall to try again.")
+        elif self.active_tasks:
+            self.status_var.set(f"{len(self.active_tasks)} package(s) are still being processed.")
+        else:
+            self.status_var.set("Ready")
 
 def main():
     is_admin = False
