@@ -143,6 +143,11 @@ class DataTests(PippyTestCase):
         self.write_config({}, settings={"theme": "pipboy"})
         self.assertEqual(pippy.PippyData().settings["theme"], "terminal")
 
+    def test_package_count(self):
+        self.assertEqual(pippy.package_count(0), "0 packages")
+        self.assertEqual(pippy.package_count(1, "installed"), "1 installed package")
+        self.assertEqual(pippy.package_count(2, "new"), "2 new packages")
+
     def test_package_names(self):
         for good in ("requests", "scikit-learn", "zope.interface", "A1"):
             self.assertTrue(pippy.is_valid_package_name(good), good)
@@ -544,6 +549,12 @@ class AppTests(PippyTestCase):
         self.pip.installed.clear()
         self.assertEqual(sorted(self.export(pin=True)), ["Scikit_Learn", "flask", "rich"])
         self.assertIn("3 of 3 package(s) not pinned", self.boxes[0][2])
+
+    def test_single_package_export_uses_singular(self):
+        self.start({"rich": (["Tools"], "Installed", "1.0")}, {"rich": "1.0"}, groups=("Tools",))
+        self.settle()
+        self.export(pin=False)
+        self.assertIn("exported 1 package for", self.boxes[0][2])
 
     def test_plain_export_writes_names_only(self):
         self.start_export()

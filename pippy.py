@@ -106,6 +106,11 @@ def is_protected(name):
     return normalize_name(name) in PROTECTED_PACKAGES
 
 
+def package_count(count, adjective=""):
+    prefix = f"{adjective} " if adjective else ""
+    return f"{count} {prefix}package{'s' if count != 1 else ''}"
+
+
 def name_list(names, limit=40):
     """Joins names for a message box, cut short so the box always fits on the screen."""
     extra = len(names) - limit
@@ -931,7 +936,7 @@ class PippyApp(tk.Tk):
     def _upgrade_all(self):
         names = self._upgradable_packages()
         if not names: return
-        count = f"{len(names)} package{'s' if len(names) != 1 else ''}"
+        count = package_count(len(names))
         if not messagebox.askyesno("Confirm Upgrade All", f"Upgrade {count} to the latest version?\n\n{name_list(names)}", parent=self.page1):
             return
 
@@ -1019,7 +1024,7 @@ class PippyApp(tk.Tk):
              messagebox.showinfo("No Action Needed", message, parent=self.page2)
              return
 
-        confirm_msg = f"Install {len(packages_to_process)} packages for environment '{group_name}'?"
+        confirm_msg = f"Install {package_count(len(packages_to_process))} for environment '{group_name}'?"
         skip_details = []
         if skipped_processing > 0: skip_details.append(f"{skipped_processing} skipped (processing)")
         if skipped_installed > 0: skip_details.append(f"{skipped_installed} skipped (installed)")
@@ -1095,7 +1100,7 @@ class PippyApp(tk.Tk):
              messagebox.showinfo("No Action Needed", message, parent=self.page2)
              return
 
-        confirm_msg = f"Uninstall {len(packages_to_uninstall)} installed packages from environment '{group_name}'?"
+        confirm_msg = f"Uninstall {package_count(len(packages_to_uninstall), 'installed')} from environment '{group_name}'?"
         if any(is_protected(pkg) for pkg in packages_in_group):
             confirm_msg += "\n(pip is kept, because Pippy needs it.)"
         if skipped_count > 0:
@@ -1170,7 +1175,7 @@ class PippyApp(tk.Tk):
                 for pkg in packages:
                     version = pinned.get(normalize_name(pkg))
                     f.write(f"{pkg}=={version}\n" if version else f"{pkg}\n")
-            message = f"Successfully exported {len(packages)} packages for environment '{group_name}' to:\n{filepath}"
+            message = f"Successfully exported {package_count(len(packages))} for environment '{group_name}' to:\n{filepath}"
             not_pinned = [pkg for pkg in packages if normalize_name(pkg) not in pinned]
             if versions is not None and not_pinned:
                 message += f"\n\n{len(not_pinned)} of {len(packages)} package(s) not pinned, because they are not installed: {name_list(not_pinned)}"
@@ -1558,8 +1563,8 @@ class PippyApp(tk.Tk):
                           messagebox.showerror("Load Error", error_msg, parent=self.page3)
                           self.status_var.set("Error loading installed packages.")
                      else:
-                          messagebox.showinfo("Load Complete", f"Added {added_count} new packages from your environment to the managed list.", parent=self.page3)
-                          self.status_var.set(f"Load complete. Added {added_count} packages.")
+                          messagebox.showinfo("Load Complete", f"Added {package_count(added_count, 'new')} from your environment to the managed list.", parent=self.page3)
+                          self.status_var.set(f"Load complete. Added {package_count(added_count)}.")
 
                      self._enable_idle_buttons()
 
