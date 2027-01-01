@@ -144,7 +144,10 @@ class DataTests(PippyTestCase):
             self.assertEqual(f.read(), raw)
 
     def test_unreadable_configs_are_backed_up(self):
-        for raw in (b"{broken", b'{"packages": {"caf\xe9": {}}}', b"[]", b'{"packages": {"a": 1}}'):
+        for raw in (b"{broken", b'{"packages": {"caf\xe9": {}}}', b"[]", b'{"packages": {"a": 1}}',
+                    b'{"groups": "Tools"}', b'{"groups": ["Tools", null]}',
+                    b'{"packages": {"rich": {"groups": "Tools"}}}',
+                    b'{"packages": {"rich": {"groups": ["Tools", 1]}}}'):
             with self.subTest(raw=raw):
                 self.assert_backed_up(raw)
                 os.remove(self.config + ".bad")

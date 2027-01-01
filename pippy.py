@@ -177,14 +177,14 @@ class PippyData:
                 config_data = json.load(f)
             self.packages = {
                 name: {
-                    "groups": set(data.get("groups", [])),
+                    "groups": self._load_groups(data.get("groups", [])),
                     "status": data.get("status", "Unknown"),
                     "version": data.get("version", None)
                 }
                 for name, data in config_data.get('packages', {}).items()
                 if is_valid_package_name(name)
             }
-            self.groups = set(config_data.get('groups', DEFAULT_GROUPS))
+            self.groups = self._load_groups(config_data.get('groups', DEFAULT_GROUPS))
             # Configs saved before settings existed have no 'settings' key -> defaults (classic theme).
             theme = config_data.get('settings', {}).get('theme')
             theme = RENAMED_THEMES.get(theme, theme)
@@ -212,6 +212,12 @@ class PippyData:
                                      "Changes will not be saved this session. Move or fix the file, then restart Pippy.")
         if self.load_warning:
             print(self.load_warning)
+
+    @staticmethod
+    def _load_groups(groups):
+        if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
+            raise ValueError("groups must be a list of names")
+        return set(groups)
 
     def _use_defaults(self):
         self.packages = {}
