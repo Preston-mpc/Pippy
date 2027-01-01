@@ -120,6 +120,12 @@ def name_list(names, limit=40):
     return ", ".join(names[:limit]) + (f" and {extra} more" if extra > 0 else "")
 
 
+def export_filename(group_name):
+    """Build a safe default requirements filename preserving Unicode word characters."""
+    slug = re.sub(r"[^\w]+", "_", group_name.lower()).strip("_")
+    return f"requirements_{slug}.txt"
+
+
 def pip_error_line(stderr):
     """The line of pip's error output that says what went wrong (pip can print notices after it)."""
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
@@ -1128,7 +1134,7 @@ class PippyApp(tk.Tk):
              messagebox.showinfo("Empty Environment", f"Environment '{group_name}' has no packages assigned to export.", parent=self.page2)
              return
 
-        default_filename = f"requirements_{re.sub(r'[^a-z0-9]+', '_', group_name.lower()).strip('_')}.txt"
+        default_filename = export_filename(group_name)
 
         filepath = filedialog.asksaveasfilename(
             parent=self.page2,
