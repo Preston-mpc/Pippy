@@ -17,6 +17,8 @@ No third-party dependencies: just the Python standard library.
 
 ## Features
 
+Press **F5** on any page to refresh package statuses. The shortcut is inactive while **Refresh Statuses** is disabled.
+
 - **Pips on the Fly**: see the status and version of every package in your list; install, upgrade or uninstall the selected one.
 - **Check for Updates**: asks PyPI for newer versions and shows them in the Latest column. **Upgrade all** then upgrades every one of them; if one fails, the rest still go through.
 - **Install Environments**: install or uninstall every package in an environment, export it as a requirements file (with exact versions, or names only), or rename or delete it.
