@@ -179,6 +179,12 @@ class DataTests(PippyTestCase):
         self.assertEqual(pippy.package_count(1, "installed"), "1 installed package")
         self.assertEqual(pippy.package_count(2, "new"), "2 new packages")
 
+    def test_export_file_name_keeps_letters_of_any_language(self):
+        for group, expected in (("Data Analysis", "data_analysis"), ("データ分析", "データ分析"),
+                                ("Données", "données"), ('a/b:c\\d*e?"<>|f', "a_b_c_d_e_f")):
+            with self.subTest(group=group):
+                self.assertEqual(pippy.export_filename(group), f"requirements_{expected}.txt")
+
     def test_package_names(self):
         for good in ("requests", "scikit-learn", "zope.interface", "A1"):
             self.assertTrue(pippy.is_valid_package_name(good), good)
@@ -571,6 +577,38 @@ class AppTests(PippyTestCase):
             return None
         with open(path, encoding="utf-8") as f:
             return [line for line in f.read().splitlines() if line and not line.startswith("#")]
+
+    def test_package_lists_ignore_capitals(self):
+        names = ["requests", "PyYAML", "attrs", "Jinja2"]
+        self.start({name: (["Tools"], "Installed", "1.0") for name in names}, dict.fromkeys(names, "1.0"))
+        self.settle()
+        self.app.outdated = {pippy.normalize_name(name): ("1.0", "2.0") for name in names}
+        expected = ["attrs", "Jinja2", "PyYAML", "requests"]
+        self.assertEqual(list(self.app.pips_tree.get_children()), expected)
+        self.assertEqual(list(self.app.manage_pkg_listbox.get(0, tk.END)), expected)
+        self.assertEqual(self.app.data.get_packages_in_group("Tools"), expected)
+        self.assertEqual(self.app._upgradable_packages(), expected)
+
+    def test_added_package_is_selected(self):
+        self.start({"attrs": ([], "Installed", "1.0"), "PyYAML": ([], "Installed", "1.0")}, {"attrs": "1.0", "PyYAML": "1.0"})
+        self.settle()
+        self.patch(pippy.simpledialog, "askstring", lambda *a, **k: "Babel")
+        self.app._add_package_dialog()
+        self.settle()
+        listbox = self.app.manage_pkg_listbox
+        self.assertEqual([listbox.get(i) for i in listbox.curselection()], ["Babel"])
+
+    def test_failed_pip_list_shows_the_reason(self):
+        self.start({"rich": (["Tools"], "Installed", "1.0")}, {"rich": "1.0"})
+        self.settle()
+        self.pip.fail = True
+        self.app.update_package_statuses()
+        self.settle()
+        self.assertIn("simulated failure", self.app.status_var.get())
+        self.app._load_from_installed()
+        self.settle()
+        self.assertEqual(self.boxes[-1][:2], ("showerror", "Load Error"))
+        self.assertIn("simulated failure", self.boxes[-1][2])
 
     def start_export(self):
         """Three packages in 'Tools': one saved with an old version, one spelled differently by pip, one not installed."""
