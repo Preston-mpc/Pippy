@@ -574,9 +574,10 @@ class PippyApp(tk.Tk):
         env_button_frame = ttk.Frame(group_frame)
         env_button_frame.pack(side=tk.BOTTOM, fill=tk.X, before=self.group_listbox)
         self._share_columns(env_button_frame, 2)
-        self.rename_group_button = ttk.Button(env_button_frame, text="Rename…", command=self._rename_selected_group, state=tk.DISABLED)
+        # width=-7: at least 7 characters. The theme's 11 is too wide for this narrow pane with Linux fonts.
+        self.rename_group_button = ttk.Button(env_button_frame, text="Rename…", width=-7, command=self._rename_selected_group, state=tk.DISABLED)
         self.rename_group_button.grid(row=0, column=0, sticky=tk.EW, padx=3, pady=3)
-        self.delete_group_button = ttk.Button(env_button_frame, text="Delete…", command=self._delete_selected_group, state=tk.DISABLED)
+        self.delete_group_button = ttk.Button(env_button_frame, text="Delete…", width=-7, command=self._delete_selected_group, state=tk.DISABLED)
         self.delete_group_button.grid(row=0, column=1, sticky=tk.EW, padx=3, pady=3)
 
         self._populate_group_listbox()
