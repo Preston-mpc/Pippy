@@ -183,6 +183,24 @@ class AppTests(PippyTestCase):
             time.sleep(0.01)
             self.assertLess(time.time(), end + 10, "background work never finished")
 
+    def test_f5_uses_the_refresh_button_on_every_page(self):
+        self.start({"rich": (["Tools"], "Not Installed", None)}, {})
+        self.settle()
+        refresh = mock.Mock(return_value=None)
+        self.app.refresh_button.config(command=refresh)
+        for page in (self.app.page1, self.app.page2, self.app.page3):
+            self.app.notebook.select(page)
+            self.app.update()
+            page.focus_force()
+            self.app.update()
+            page.event_generate("<F5>")
+            refresh.assert_called_once_with()
+            self.app.refresh_button.config(state=tk.DISABLED)
+            page.event_generate("<F5>")
+            refresh.assert_called_once_with()
+            self.app.refresh_button.config(state=tk.NORMAL)
+            refresh.reset_mock()
+
     def pick_group(self, name="Tools"):
         self.app._populate_group_listbox(select=name)
         self.app._on_group_select()

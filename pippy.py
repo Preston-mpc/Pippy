@@ -461,6 +461,7 @@ class PippyApp(tk.Tk):
         ttk.Separator(nav_pane, orient='horizontal').pack(fill=tk.X, padx=5, pady=15)
 
         self.refresh_button = ttk.Button(nav_pane, text="Refresh Statuses", command=self.update_package_statuses)
+        self.bind("<F5>", lambda event: self.refresh_button.invoke())
         self.refresh_button.pack(fill=tk.X, padx=10, pady=3)
         self.updates_button = ttk.Button(nav_pane, text="Check for Updates", command=self._check_for_updates)
         self.updates_button.pack(fill=tk.X, padx=10, pady=3)
